@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -19,12 +20,15 @@ import (
 	foundationjson "github.com/goravel/framework/foundation/json"
 	mocksconfig "github.com/goravel/framework/mocks/config"
 	mocksfilesystem "github.com/goravel/framework/mocks/filesystem"
+	mocksfoundation "github.com/goravel/framework/mocks/foundation"
 	mockslog "github.com/goravel/framework/mocks/log"
+	mocksvalidation "github.com/goravel/framework/mocks/validation"
 	"github.com/goravel/framework/session"
 	"github.com/goravel/framework/support/json"
 	"github.com/goravel/framework/validation"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -36,6 +40,38 @@ type ContextRequestSuite struct {
 
 func TestContextRequestSuite(t *testing.T) {
 	suite.Run(t, new(ContextRequestSuite))
+}
+
+func TestNewContextRequest_PoolMiss(t *testing.T) {
+	preserveGlobals(t)
+	newRequest := contextRequestPool.New
+	t.Cleanup(func() {
+		contextRequestPool = sync.Pool{New: newRequest}
+	})
+
+	tests := []struct {
+		name string
+	}{
+		{name: "a pool miss uses the given log and validation without an application call"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			contextRequestPool = sync.Pool{New: newRequest}
+			App = mocksfoundation.NewApplication(t)
+			LogFacade = nil
+			ValidationFacade = nil
+			mockLog := mockslog.NewLog(t)
+			mockValidation := mocksvalidation.NewValidation(t)
+
+			request := NewContextRequest(&Context{instance: &gin.Context{}}, mockLog, mockValidation)
+
+			contextRequest, ok := request.(*ContextRequest)
+			require.True(t, ok)
+			assert.Same(t, mockLog, contextRequest.log)
+			assert.Same(t, mockValidation, contextRequest.validation)
+		})
+	}
 }
 
 func (s *ContextRequestSuite) SetupTest() {
@@ -546,7 +582,7 @@ func (s *ContextRequestSuite) TestFile() {
 		mockStorage := &mocksfilesystem.Storage{}
 		mockDriver := &mocksfilesystem.Driver{}
 		mockStorage.On("Disk", "local").Return(mockDriver).Once()
-		frameworkfilesystem.StorageFacade = mockStorage
+		frameworkfilesystem.StorageFacade = mockStorage //nolint:staticcheck // The framework still honors the deprecated variable.
 
 		fileInfo, err := ctx.Request().File("file")
 
@@ -613,7 +649,7 @@ func (s *ContextRequestSuite) TestFiles() {
 		mockStorage := &mocksfilesystem.Storage{}
 		mockDriver := &mocksfilesystem.Driver{}
 		mockStorage.On("Disk", "local").Return(mockDriver).Twice()
-		frameworkfilesystem.StorageFacade = mockStorage
+		frameworkfilesystem.StorageFacade = mockStorage //nolint:staticcheck // The framework still honors the deprecated variable.
 
 		filesInfo, err := ctx.Request().Files("files")
 		if err != nil {

@@ -115,7 +115,7 @@ func NewContext(c *gin.Context) *Context {
 
 func (c *Context) Request() contractshttp.ContextRequest {
 	if c.request == nil {
-		request := NewContextRequest(c, LogFacade, ValidationFacade)
+		request := NewContextRequest(c, resolveLogFacade(), resolveValidationFacade())
 		c.request = request
 	}
 

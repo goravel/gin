@@ -175,6 +175,10 @@ func (r *Route) Info(name string) contractshttp.Info {
 	return contractshttp.Info{}
 }
 
+// Recover sets the global recover callback. Call it from a provider Register or
+// Boot, or from a builder callback, because those run again during the build.
+// A callback set once outside the build is lost on refresh, and the route then
+// uses the default recovery.
 func (r *Route) Recover(callback func(ctx contractshttp.Context, err any)) {
 	globalRecoverCallback = callback
 	r.init(r.globalMiddleware)
@@ -264,8 +268,8 @@ func (r *Route) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		// recovered by net/http without any HTTP response reaching the client.
 		// The response body carries the specific compile error, so the failure stays
 		// visible to the caller even when the log is not reachable.
-		if LogFacade != nil {
-			LogFacade.WithContext(request.Context()).Error(err)
+		if logFacade := resolveLogFacade(); logFacade != nil {
+			logFacade.WithContext(request.Context()).Error(err)
 		}
 		http.Error(writer, err.Error(), http.StatusInternalServerError)
 
@@ -490,6 +494,6 @@ func (r *Route) outputRoutes() {
 }
 
 func defaultRecoverCallback(ctx contractshttp.Context, err any) {
-	LogFacade.WithContext(ctx).Request(ctx.Request()).Error(err)
+	resolveLogFacade().WithContext(ctx).Request(ctx.Request()).Error(err)
 	ctx.Request().Abort(http.StatusInternalServerError)
 }
