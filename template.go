@@ -5,7 +5,6 @@ import (
 	"maps"
 
 	"github.com/gin-gonic/gin/render"
-	contractsview "github.com/goravel/framework/contracts/view"
 	frameworkview "github.com/goravel/framework/view"
 )
 
@@ -28,7 +27,7 @@ type RenderOptions struct {
 // no view file exists, so callers keep gin's default renderer.
 func NewTemplate(options RenderOptions) (*render.HTMLProduction, error) {
 	compileOptions := frameworkview.CompileOptions{
-		Log: LogFacade,
+		Log: resolveLogFacade(),
 	}
 	if options.Delims != nil {
 		compileOptions.Delims = &frameworkview.Delims{Left: options.Delims.Left, Right: options.Delims.Right}
@@ -59,17 +58,4 @@ func NewTemplate(options RenderOptions) (*render.HTMLProduction, error) {
 // registered functions because NewTemplate installs them itself.
 func DefaultTemplate() (*render.HTMLProduction, error) {
 	return NewTemplate(RenderOptions{})
-}
-
-// resolveViewFacade returns the view facade ServiceProvider.Boot assigned, or
-// resolves it from the container when the driver is used before Boot.
-func resolveViewFacade() contractsview.View {
-	if ViewFacade != nil {
-		return ViewFacade
-	}
-	if App != nil {
-		return App.MakeView()
-	}
-
-	return nil
 }

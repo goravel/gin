@@ -26,10 +26,7 @@ import (
 )
 
 var contextRequestPool = sync.Pool{New: func() any {
-	return &ContextRequest{
-		log:        LogFacade,
-		validation: ValidationFacade,
-	}
+	return &ContextRequest{}
 }}
 
 type ContextRequest struct {

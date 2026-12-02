@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/cast"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -911,6 +912,62 @@ func TestRoute_ServeHTTP_StickyTemplateError(t *testing.T) {
 	// The response body carries the specific compile error so the failure is
 	// visible to the caller even when the log is not reachable.
 	assert.Equal(t, err.Error()+"\n", body)
+}
+
+// TestRoute_ServeHTTP_TemplateErrorIsLogged guards that a template compile failure met
+// while serving is logged with the request context and answered with a 500 that carries
+// the compile error.
+func TestRoute_ServeHTTP_TemplateErrorIsLogged(t *testing.T) {
+	preserveGlobals(t)
+	t.Cleanup(func() {
+		assert.NoError(t, file.Remove(path.Resource()))
+	})
+
+	tests := []struct {
+		name     string
+		template string
+	}{
+		// A malformed template makes DefaultTemplate() fail at compile time.
+		{name: "logs the compile error and answers 500", template: `{{ define "bad.tmpl" }}{{`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.NoError(t, os.MkdirAll(path.Resource("views"), os.ModePerm))
+			require.NoError(t, file.PutContent(path.Resource("views", "bad.tmpl"), tt.template))
+
+			mockConfig := configmocks.NewConfig(t)
+			mockConfig.EXPECT().GetBool("app.debug").Return(false).Once()
+			mockConfig.EXPECT().GetInt("http.drivers.gin.body_limit", 4096).Return(4096).Once()
+			mockConfig.EXPECT().Get("http.drivers.gin.template").Return(nil).Once()
+			ConfigFacade = mockConfig
+
+			route := &Route{
+				config: mockConfig,
+				driver: "gin",
+			}
+			route.init(nil)
+
+			// The compile error is sticky, so resolving it first gives the expectation the same
+			// error value that ServeHTTP logs.
+			err := route.ensureTemplate()
+			require.Error(t, err)
+
+			ctx := t.Context()
+			mockLog := mockslog.NewLog(t)
+			mockLog.EXPECT().WithContext(ctx).Return(mockLog).Once()
+			mockLog.EXPECT().Error(err).Once()
+			LogFacade = mockLog
+
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+			require.NoError(t, reqErr)
+			w := httptest.NewRecorder()
+			route.ServeHTTP(w, req)
+
+			assert.Equal(t, http.StatusInternalServerError, w.Code)
+			assert.Equal(t, err.Error()+"\n", w.Body.String())
+		})
+	}
 }
 
 func assertHttpNormal(t *testing.T, addr string, expectNormal bool) {
