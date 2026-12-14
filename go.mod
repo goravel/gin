@@ -2,7 +2,7 @@ module github.com/goravel/gin
 
 go 1.26.10
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/gin-contrib/timeout v1.2.5
