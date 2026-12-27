@@ -31,10 +31,6 @@ func Background() contractshttp.Context {
 	return NewContext(ctx)
 }
 
-var contextPool = &sync.Pool{New: func() any {
-	return &Context{}
-}}
-
 // holderMu makes the holder lookup and publish in NewContext atomic, so two
 // wrappers of one gin.Context cannot install separate holders.
 var holderMu sync.Mutex
@@ -85,6 +81,10 @@ func (rv *requestValues) snapshot() []requestValue {
 
 type Context struct {
 	instance *gin.Context
+	// ctx is the request context, kept here because database/sql and other
+	// libraries read Done and Err from their own goroutines after the handler
+	// returns, when gin has already reused instance for the next request.
+	ctx      context.Context
 	request  contractshttp.ContextRequest
 	response contractshttp.ContextResponse
 	// values is replaced by NewContext on every use; the gin.Context keeps the
@@ -93,15 +93,17 @@ type Context struct {
 }
 
 func NewContext(c *gin.Context) *Context {
-	ctx := contextPool.Get().(*Context)
+	// Not pooled: a caller may keep the Context as a context.Context after the
+	// request ends, so its fields must never be reused for another request.
+	ctx := &Context{}
 	// Some test-created gin contexts do not carry a request, but Goravel's
 	// context accessors always read through Request.Context().
 	if c.Request == nil {
 		c.Request = httptest.NewRequest(nethttp.MethodGet, "/", nil)
 	}
 	ctx.instance = c
-	// The pool may hand back a Context from another request, and every wrapper
-	// of one gin.Context must share a single holder.
+	ctx.ctx = c.Request.Context()
+	// Every wrapper of one gin.Context must share a single holder.
 	holderMu.Lock()
 	defer holderMu.Unlock()
 	existing, _ := c.Get(contextKey)
@@ -144,6 +146,7 @@ func (c *Context) WithValue(key any, value any) {
 func (c *Context) WithContext(ctx context.Context) {
 	// Changing the request context to a new context
 	c.instance.Request = c.instance.Request.WithContext(ctx)
+	c.ctx = ctx
 }
 
 func (c *Context) Context() context.Context {
@@ -168,15 +171,15 @@ func (c *Context) Context() context.Context {
 }
 
 func (c *Context) Deadline() (deadline time.Time, ok bool) {
-	return c.instance.Request.Context().Deadline()
+	return c.ctx.Deadline()
 }
 
 func (c *Context) Done() <-chan struct{} {
-	return c.instance.Request.Context().Done()
+	return c.ctx.Done()
 }
 
 func (c *Context) Err() error {
-	return c.instance.Request.Context().Err()
+	return c.ctx.Err()
 }
 
 func (c *Context) Value(key any) any {

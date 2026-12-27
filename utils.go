@@ -31,7 +31,6 @@ func handlerToGinHandler(handler httpcontract.HandlerFunc) gin.HandlerFunc {
 			contextResponsePool.Put(context.response)
 			context.request = nil
 			context.response = nil
-			contextPool.Put(context)
 		}()
 
 		if response := handler(context); response != nil {
@@ -50,7 +49,6 @@ func middlewareToGinHandler(middleware httpcontract.Middleware) gin.HandlerFunc 
 			contextResponsePool.Put(context.response)
 			context.request = nil
 			context.response = nil
-			contextPool.Put(context)
 		}()
 
 		routeInfo := context.Request().Info()
