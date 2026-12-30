@@ -35,17 +35,35 @@ func Background() contractshttp.Context {
 // wrappers of one gin.Context cannot install separate holders.
 var holderMu sync.Mutex
 
-// requestValues holds the values shared by every *Context wrapping one
-// gin.Context. The lock lives here because middleware and handler each get
-// their own *Context over the same gin.Context.
+// requestValues holds the request context and the values shared by every
+// *Context wrapping one gin.Context. The lock lives here because middleware and
+// handler each get their own *Context over the same gin.Context.
 type requestValues struct {
-	mu     sync.RWMutex
+	mu sync.RWMutex
+	// ctx is the request context, kept here because database/sql and other
+	// libraries read Done and Err from their own goroutines after the handler
+	// returns, when gin has already reused the gin.Context for the next request.
+	ctx    context.Context
 	values map[any]any
 }
 
 type requestValue struct {
 	key   any
 	value any
+}
+
+func (rv *requestValues) context() context.Context {
+	rv.mu.RLock()
+	defer rv.mu.RUnlock()
+
+	return rv.ctx
+}
+
+func (rv *requestValues) setContext(ctx context.Context) {
+	rv.mu.Lock()
+	defer rv.mu.Unlock()
+
+	rv.ctx = ctx
 }
 
 func (rv *requestValues) load(key any) (any, bool) {
@@ -81,14 +99,10 @@ func (rv *requestValues) snapshot() []requestValue {
 
 type Context struct {
 	instance *gin.Context
-	// ctx is the request context, kept here because database/sql and other
-	// libraries read Done and Err from their own goroutines after the handler
-	// returns, when gin has already reused instance for the next request.
-	ctx      context.Context
 	request  contractshttp.ContextRequest
 	response contractshttp.ContextResponse
-	// values is replaced by NewContext on every use; the gin.Context keeps the
-	// current holder, so pool cleanup does not clear it.
+	// values is the holder shared by every wrapper of instance. NewContext always
+	// sets it.
 	values *requestValues
 }
 
@@ -102,7 +116,6 @@ func NewContext(c *gin.Context) *Context {
 		c.Request = httptest.NewRequest(nethttp.MethodGet, "/", nil)
 	}
 	ctx.instance = c
-	ctx.ctx = c.Request.Context()
 	// Every wrapper of one gin.Context must share a single holder.
 	holderMu.Lock()
 	defer holderMu.Unlock()
@@ -112,6 +125,8 @@ func NewContext(c *gin.Context) *Context {
 		ctx.values = &requestValues{}
 		c.Set(contextKey, ctx.values)
 	}
+	// A gin middleware may have replaced the request since the last wrapper.
+	ctx.values.setContext(c.Request.Context())
 	return ctx
 }
 
@@ -146,14 +161,11 @@ func (c *Context) WithValue(key any, value any) {
 func (c *Context) WithContext(ctx context.Context) {
 	// Changing the request context to a new context
 	c.instance.Request = c.instance.Request.WithContext(ctx)
-	c.ctx = ctx
+	c.values.setContext(ctx)
 }
 
 func (c *Context) Context() context.Context {
-	ctx := c.instance.Request.Context()
-	if c.values == nil {
-		return ctx
-	}
+	ctx := c.values.context()
 	for _, entry := range c.values.snapshot() {
 		skip := false
 		for _, internalContextKey := range internalContextKeys {
@@ -171,25 +183,23 @@ func (c *Context) Context() context.Context {
 }
 
 func (c *Context) Deadline() (deadline time.Time, ok bool) {
-	return c.ctx.Deadline()
+	return c.values.context().Deadline()
 }
 
 func (c *Context) Done() <-chan struct{} {
-	return c.ctx.Done()
+	return c.values.context().Done()
 }
 
 func (c *Context) Err() error {
-	return c.ctx.Err()
+	return c.values.context().Err()
 }
 
 func (c *Context) Value(key any) any {
-	if c.values != nil {
-		if value, ok := c.values.load(key); ok {
-			return value
-		}
+	if value, ok := c.values.load(key); ok {
+		return value
 	}
 
-	return c.instance.Request.Context().Value(key)
+	return c.values.context().Value(key)
 }
 
 // requestValueOf reads a request value from the holder shared through c.

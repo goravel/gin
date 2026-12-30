@@ -294,17 +294,16 @@ func (s *RouteTestSuite) TestRun() {
 		s.mockConfig.EXPECT().GetString("http.port").Return(port).Once()
 		s.mockConfig.EXPECT().GetInt("http.drivers.gin.header_limit", 4096).Return(4096).Once()
 
-		var err error
-
+		runErr := make(chan error, 1)
 		go func() {
-			err = s.route.Run()
+			runErr <- s.route.Run()
+		}()
+		defer func() {
+			s.NoError(s.route.Shutdown())
+			s.NoError(<-runErr)
 		}()
 
-		defer s.NoError(s.route.Shutdown())
-
 		time.Sleep(1 * time.Second)
-
-		s.NoError(err)
 
 		hostUrl := "http://" + host + ":" + port
 		resp, err := http.Get(hostUrl)
@@ -330,17 +329,16 @@ func (s *RouteTestSuite) TestRun() {
 		s.mockConfig.EXPECT().GetBool("app.debug").Return(true).Once()
 		s.mockConfig.EXPECT().GetInt("http.drivers.gin.header_limit", 4096).Return(4096).Once()
 
-		var err error
-
+		runErr := make(chan error, 1)
 		go func() {
-			err = s.route.Run("127.0.0.1:3032")
+			runErr <- s.route.Run("127.0.0.1:3032")
+		}()
+		defer func() {
+			s.NoError(s.route.Shutdown())
+			s.NoError(<-runErr)
 		}()
 
-		defer s.NoError(s.route.Shutdown())
-
 		time.Sleep(1 * time.Second)
-
-		s.NoError(err)
 
 		hostUrl := "http://127.0.0.1:3032"
 		resp, err := http.Get(hostUrl)
@@ -387,17 +385,16 @@ func (s *RouteTestSuite) TestRunTLS() {
 		s.mockConfig.EXPECT().GetString("http.tls.ssl.cert").Return("test_ca.crt").Once()
 		s.mockConfig.EXPECT().GetString("http.tls.ssl.key").Return("test_ca.key").Once()
 
-		var err error
-
+		runErr := make(chan error, 1)
 		go func() {
-			err = s.route.RunTLS()
+			runErr <- s.route.RunTLS()
+		}()
+		defer func() {
+			s.NoError(s.route.Shutdown())
+			s.NoError(<-runErr)
 		}()
 
-		defer s.NoError(s.route.Shutdown())
-
 		time.Sleep(1 * time.Second)
-
-		s.NoError(err)
 
 		tr := &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
@@ -432,17 +429,16 @@ func (s *RouteTestSuite) TestRunTLS() {
 		s.mockConfig.EXPECT().GetString("http.tls.ssl.cert").Return("test_ca.crt").Once()
 		s.mockConfig.EXPECT().GetString("http.tls.ssl.key").Return("test_ca.key").Once()
 
-		var err error
-
+		runErr := make(chan error, 1)
 		go func() {
-			err = s.route.RunTLS(host + ":" + port)
+			runErr <- s.route.RunTLS(host + ":" + port)
+		}()
+		defer func() {
+			s.NoError(s.route.Shutdown())
+			s.NoError(<-runErr)
 		}()
 
-		defer s.NoError(s.route.Shutdown())
-
 		time.Sleep(1 * time.Second)
-
-		s.NoError(err)
 
 		tr := &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
@@ -505,19 +501,18 @@ func (s *RouteTestSuite) TestRunTLSWithCert() {
 			host = "127.0.0.1"
 			port = "3035"
 			addr = "https://" + host + ":" + port
-
-			err error
 		)
 
+		runErr := make(chan error, 1)
 		go func() {
-			err = s.route.RunTLSWithCert(host+":"+port, "test_ca.crt", "test_ca.key")
+			runErr <- s.route.RunTLSWithCert(host+":"+port, "test_ca.crt", "test_ca.key")
+		}()
+		defer func() {
+			s.NoError(s.route.Shutdown())
+			s.NoError(<-runErr)
 		}()
 
-		defer s.NoError(s.route.Shutdown())
-
 		time.Sleep(1 * time.Second)
-
-		s.NoError(err)
 
 		tr := &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
@@ -626,17 +621,16 @@ func (s *RouteTestSuite) TestShutdown() {
 		s.mockConfig.EXPECT().GetString("http.host").Return(host).Once()
 		s.mockConfig.EXPECT().GetString("http.port").Return(port).Once()
 
-		var err error
-
+		runErr := make(chan error, 1)
 		go func() {
-			err = s.route.Run()
+			runErr <- s.route.Run()
+		}()
+		defer func() {
+			s.NoError(s.route.Shutdown())
+			s.NoError(<-runErr)
 		}()
 
-		defer s.NoError(s.route.Shutdown())
-
 		time.Sleep(1 * time.Second)
-
-		s.NoError(err)
 
 		assertHttpNormal(s.T(), addr, true)
 
@@ -646,10 +640,7 @@ func (s *RouteTestSuite) TestShutdown() {
 	})
 
 	s.Run("ensure that received requests are processed", func() {
-		var (
-			count atomic.Int64
-			err   error
-		)
+		var count atomic.Int64
 
 		s.SetupTest()
 
@@ -664,13 +655,12 @@ func (s *RouteTestSuite) TestShutdown() {
 		s.mockConfig.EXPECT().GetString("http.host").Return(host).Once()
 		s.mockConfig.EXPECT().GetString("http.port").Return(port).Once()
 
+		runErr := make(chan error, 1)
 		go func() {
-			err = s.route.Run()
+			runErr <- s.route.Run()
 		}()
 
 		time.Sleep(1 * time.Second)
-
-		s.NoError(err)
 
 		wg := sync.WaitGroup{}
 		count.Store(0)
@@ -690,6 +680,7 @@ func (s *RouteTestSuite) TestShutdown() {
 
 		wg.Wait()
 		s.Equal(int64(3), count.Load())
+		s.NoError(<-runErr)
 	})
 }
 

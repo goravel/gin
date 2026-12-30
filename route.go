@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -52,9 +53,9 @@ type Route struct {
 	globalMiddleware []contractshttp.Middleware
 	instance         *gin.Engine
 	domains          []*domainRouter
-	engineHandlers   []gin.HandlerFunc // logs, body limit and global middleware, run after the domain middleware
-	server           *http.Server
-	tlsServer        *http.Server
+	engineHandlers   []gin.HandlerFunc           // logs, body limit and global middleware, run after the domain middleware
+	server           atomic.Pointer[http.Server] // atomic: Shutdown runs on another goroutine than Run
+	tlsServer        atomic.Pointer[http.Server]
 	templateOnce     sync.Once
 	templateErr      error
 	templateCallback func() (render.HTMLRender, error) // configured callback, invoked by ensureTemplate(), not init()
@@ -125,13 +126,14 @@ func (r *Route) Listen(l net.Listener) error {
 	r.outputRoutes()
 	color.Green().Println("[HTTP] Listening on: " + str.Of(l.Addr().String()).Start("http://").String())
 
-	r.server = &http.Server{
+	server := &http.Server{
 		Addr:           l.Addr().String(),
 		Handler:        http.AllowQuerySemicolons(http.HandlerFunc(r.serveEngine)),
 		MaxHeaderBytes: r.config.GetInt(fmt.Sprintf("http.drivers.%s.header_limit", r.driver), 4096) << 10,
 	}
+	r.server.Store(server)
 
-	if err := r.server.Serve(l); !errors.Is(err, http.ErrServerClosed) {
+	if err := server.Serve(l); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 
@@ -150,13 +152,14 @@ func (r *Route) ListenTLSWithCert(l net.Listener, certFile, keyFile string) erro
 	r.outputRoutes()
 	color.Green().Println("[HTTPS] Listening on: " + str.Of(l.Addr().String()).Start("https://").String())
 
-	r.tlsServer = &http.Server{
+	server := &http.Server{
 		Addr:           l.Addr().String(),
 		Handler:        http.AllowQuerySemicolons(http.HandlerFunc(r.serveEngine)),
 		MaxHeaderBytes: r.config.GetInt(fmt.Sprintf("http.drivers.%s.header_limit", r.driver), 4096) << 10,
 	}
+	r.tlsServer.Store(server)
 
-	if err := r.tlsServer.ServeTLS(l, certFile, keyFile); !errors.Is(err, http.ErrServerClosed) {
+	if err := server.ServeTLS(l, certFile, keyFile); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 
@@ -202,13 +205,14 @@ func (r *Route) Run(host ...string) error {
 	r.outputRoutes()
 	color.Green().Println("[HTTP] Listening on: " + str.Of(host[0]).Start("http://").String())
 
-	r.server = &http.Server{
+	server := &http.Server{
 		Addr:           host[0],
 		Handler:        http.AllowQuerySemicolons(http.HandlerFunc(r.serveEngine)),
 		MaxHeaderBytes: r.config.GetInt(fmt.Sprintf("http.drivers.%s.header_limit", r.driver), 4096) << 10,
 	}
+	r.server.Store(server)
 
-	if err := r.server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 
@@ -247,13 +251,14 @@ func (r *Route) RunTLSWithCert(host, certFile, keyFile string) error {
 	r.outputRoutes()
 	color.Green().Println("[HTTPS] Listening on: " + str.Of(host).Start("https://").String())
 
-	r.tlsServer = &http.Server{
+	server := &http.Server{
 		Addr:           host,
 		Handler:        http.AllowQuerySemicolons(http.HandlerFunc(r.serveEngine)),
 		MaxHeaderBytes: r.config.GetInt(fmt.Sprintf("http.drivers.%s.header_limit", r.driver), 4096) << 10,
 	}
+	r.tlsServer.Store(server)
 
-	if err := r.tlsServer.ListenAndServeTLS(certFile, keyFile); !errors.Is(err, http.ErrServerClosed) {
+	if err := server.ListenAndServeTLS(certFile, keyFile); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 
@@ -289,11 +294,11 @@ func (r *Route) Shutdown(ctx ...context.Context) error {
 		c = ctx[0]
 	}
 
-	if r.server != nil {
-		return r.server.Shutdown(c)
+	if server := r.server.Load(); server != nil {
+		return server.Shutdown(c)
 	}
-	if r.tlsServer != nil {
-		return r.tlsServer.Shutdown(c)
+	if server := r.tlsServer.Load(); server != nil {
+		return server.Shutdown(c)
 	}
 	return nil
 }

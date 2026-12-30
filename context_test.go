@@ -152,8 +152,11 @@ func TestContext_Concurrent(t *testing.T) {
 }
 
 func TestContext_OutlivesRequest(t *testing.T) {
+	type contextKeyType struct{}
+
 	t.Run("keeps its own request after gin reuses the gin.Context", func(t *testing.T) {
-		reqCtx, cancel := context.WithCancel(context.Background())
+		reqCtx, cancel := context.WithTimeout(context.WithValue(context.Background(), contextKeyType{}, "first"), time.Hour)
+		defer cancel()
 		ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 		ginCtx.Request = httptest.NewRequest("GET", "/first", nil).WithContext(reqCtx)
 		httpCtx := NewContext(ginCtx)
@@ -167,12 +170,21 @@ func TestContext_OutlivesRequest(t *testing.T) {
 				_ = httpCtx.Err()
 				_ = httpCtx.Done()
 				_, _ = httpCtx.Deadline()
+				_ = httpCtx.Value(contextKeyType{})
+				_ = httpCtx.Context()
 			}
 		}()
 		for i := 0; i < 1000; i++ {
 			ginCtx.Request = httptest.NewRequest("GET", "/next", nil)
 		}
 		<-done
+
+		deadline, ok := httpCtx.Deadline()
+		require.True(t, ok)
+		want, _ := reqCtx.Deadline()
+		require.Equal(t, want, deadline)
+		require.Equal(t, "first", httpCtx.Value(contextKeyType{}))
+		require.Equal(t, "first", httpCtx.Context().Value(contextKeyType{}))
 
 		require.NoError(t, httpCtx.Err())
 		cancel()
@@ -184,21 +196,34 @@ func TestContext_OutlivesRequest(t *testing.T) {
 		require.ErrorIs(t, httpCtx.Err(), context.Canceled)
 	})
 
-	t.Run("WithContext replaces the context Done and Err read", func(t *testing.T) {
+	t.Run("WithContext replaces the context for every wrapper", func(t *testing.T) {
 		ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 		ginCtx.Request = httptest.NewRequest("GET", "/", nil)
-		httpCtx := NewContext(ginCtx)
+		middlewareCtx := NewContext(ginCtx)
+		handlerCtx := NewContext(ginCtx)
 
-		timeoutCtx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		timeoutCtx, cancel := context.WithTimeout(context.WithValue(context.Background(), contextKeyType{}, "replaced"), time.Hour)
 		defer cancel()
-		httpCtx.WithContext(timeoutCtx)
+		handlerCtx.WithContext(timeoutCtx)
 
-		deadline, ok := httpCtx.Deadline()
-		require.True(t, ok)
 		want, _ := timeoutCtx.Deadline()
-		require.Equal(t, want, deadline)
+		for _, ctx := range []*Context{middlewareCtx, handlerCtx} {
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			require.Equal(t, want, deadline)
+			require.Equal(t, "replaced", ctx.Value(contextKeyType{}))
+			require.NoError(t, ctx.Err())
+		}
+
 		cancel()
-		require.ErrorIs(t, httpCtx.Err(), context.Canceled)
+		for _, ctx := range []*Context{middlewareCtx, handlerCtx} {
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+				t.Fatal("Done did not close when the replaced context was cancelled")
+			}
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+		}
 	})
 }
 
