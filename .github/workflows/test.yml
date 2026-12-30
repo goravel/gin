@@ -8,3 +8,14 @@ jobs:
   test:
     uses: goravel/.github/.github/workflows/test.yml@master
     secrets: inherit
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Install dependencies
+        run: go mod tidy
+      - name: Run tests with the race detector
+        run: go test -race -timeout 20m ./...
