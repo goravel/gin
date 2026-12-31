@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -148,29 +149,81 @@ func TestContext_Concurrent(t *testing.T) {
 			}
 		}
 	})
+}
 
-	t.Run("pooled Context does not keep the old request's values", func(t *testing.T) {
-		oldGinCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
-		oldGinCtx.Request = httptest.NewRequest("GET", "/old", nil)
-		newGinCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
-		newGinCtx.Request = httptest.NewRequest("GET", "/new", nil)
+func TestContext_OutlivesRequest(t *testing.T) {
+	type contextKeyType struct{}
 
-		stale := &Context{instance: oldGinCtx, values: &requestValues{}}
-		stale.values.store("old", "value")
+	t.Run("keeps its own request after gin reuses the gin.Context", func(t *testing.T) {
+		reqCtx, cancel := context.WithTimeout(context.WithValue(context.Background(), contextKeyType{}, "first"), time.Hour)
+		defer cancel()
+		ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ginCtx.Request = httptest.NewRequest("GET", "/first", nil).WithContext(reqCtx)
+		httpCtx := NewContext(ginCtx)
 
-		oldPool := contextPool
-		contextPool = &sync.Pool{New: func() any { return stale }}
-		defer func() { contextPool = oldPool }()
+		// database/sql reads Err from its own goroutine while gin serves the
+		// next request on the same gin.Context.
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for i := 0; i < 1000; i++ {
+				_ = httpCtx.Err()
+				_ = httpCtx.Done()
+				_, _ = httpCtx.Deadline()
+				_ = httpCtx.Value(contextKeyType{})
+				_ = httpCtx.Context()
+			}
+		}()
+		for i := 0; i < 1000; i++ {
+			ginCtx.Request = httptest.NewRequest("GET", "/next", nil)
+		}
+		<-done
 
-		ctx := NewContext(newGinCtx)
-		require.Same(t, stale, ctx)
-		require.Nil(t, ctx.Value("old"))
-
-		ctx.WithValue("new", "value")
-		holder, ok := newGinCtx.Get(contextKey)
+		deadline, ok := httpCtx.Deadline()
 		require.True(t, ok)
-		require.Same(t, ctx.values, holder)
-		require.Equal(t, "value", ctx.Value("new"))
+		want, _ := reqCtx.Deadline()
+		require.Equal(t, want, deadline)
+		require.Equal(t, "first", httpCtx.Value(contextKeyType{}))
+		require.Equal(t, "first", httpCtx.Context().Value(contextKeyType{}))
+
+		require.NoError(t, httpCtx.Err())
+		cancel()
+		select {
+		case <-httpCtx.Done():
+		case <-time.After(time.Second):
+			t.Fatal("Done did not close when the request's context was cancelled")
+		}
+		require.ErrorIs(t, httpCtx.Err(), context.Canceled)
+	})
+
+	t.Run("WithContext replaces the context for every wrapper", func(t *testing.T) {
+		ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ginCtx.Request = httptest.NewRequest("GET", "/", nil)
+		middlewareCtx := NewContext(ginCtx)
+		handlerCtx := NewContext(ginCtx)
+
+		timeoutCtx, cancel := context.WithTimeout(context.WithValue(context.Background(), contextKeyType{}, "replaced"), time.Hour)
+		defer cancel()
+		handlerCtx.WithContext(timeoutCtx)
+
+		want, _ := timeoutCtx.Deadline()
+		for _, ctx := range []*Context{middlewareCtx, handlerCtx} {
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			require.Equal(t, want, deadline)
+			require.Equal(t, "replaced", ctx.Value(contextKeyType{}))
+			require.NoError(t, ctx.Err())
+		}
+
+		cancel()
+		for _, ctx := range []*Context{middlewareCtx, handlerCtx} {
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+				t.Fatal("Done did not close when the replaced context was cancelled")
+			}
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+		}
 	})
 }
 

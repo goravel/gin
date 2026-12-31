@@ -31,25 +31,39 @@ func Background() contractshttp.Context {
 	return NewContext(ctx)
 }
 
-var contextPool = &sync.Pool{New: func() any {
-	return &Context{}
-}}
-
 // holderMu makes the holder lookup and publish in NewContext atomic, so two
 // wrappers of one gin.Context cannot install separate holders.
 var holderMu sync.Mutex
 
-// requestValues holds the values shared by every *Context wrapping one
-// gin.Context. The lock lives here because middleware and handler each get
-// their own *Context over the same gin.Context.
+// requestValues holds the request context and the values shared by every
+// *Context wrapping one gin.Context. The lock lives here because middleware and
+// handler each get their own *Context over the same gin.Context.
 type requestValues struct {
-	mu     sync.RWMutex
+	mu sync.RWMutex
+	// ctx is the request context, kept here because database/sql and other
+	// libraries read Done and Err from their own goroutines after the handler
+	// returns, when gin has already reused the gin.Context for the next request.
+	ctx    context.Context
 	values map[any]any
 }
 
 type requestValue struct {
 	key   any
 	value any
+}
+
+func (rv *requestValues) context() context.Context {
+	rv.mu.RLock()
+	defer rv.mu.RUnlock()
+
+	return rv.ctx
+}
+
+func (rv *requestValues) setContext(ctx context.Context) {
+	rv.mu.Lock()
+	defer rv.mu.Unlock()
+
+	rv.ctx = ctx
 }
 
 func (rv *requestValues) load(key any) (any, bool) {
@@ -87,21 +101,22 @@ type Context struct {
 	instance *gin.Context
 	request  contractshttp.ContextRequest
 	response contractshttp.ContextResponse
-	// values is replaced by NewContext on every use; the gin.Context keeps the
-	// current holder, so pool cleanup does not clear it.
+	// values is the holder shared by every wrapper of instance. NewContext always
+	// sets it.
 	values *requestValues
 }
 
 func NewContext(c *gin.Context) *Context {
-	ctx := contextPool.Get().(*Context)
+	// Not pooled: a caller may keep the Context as a context.Context after the
+	// request ends, so its fields must never be reused for another request.
+	ctx := &Context{}
 	// Some test-created gin contexts do not carry a request, but Goravel's
 	// context accessors always read through Request.Context().
 	if c.Request == nil {
 		c.Request = httptest.NewRequest(nethttp.MethodGet, "/", nil)
 	}
 	ctx.instance = c
-	// The pool may hand back a Context from another request, and every wrapper
-	// of one gin.Context must share a single holder.
+	// Every wrapper of one gin.Context must share a single holder.
 	holderMu.Lock()
 	defer holderMu.Unlock()
 	existing, _ := c.Get(contextKey)
@@ -110,6 +125,8 @@ func NewContext(c *gin.Context) *Context {
 		ctx.values = &requestValues{}
 		c.Set(contextKey, ctx.values)
 	}
+	// A gin middleware may have replaced the request since the last wrapper.
+	ctx.values.setContext(c.Request.Context())
 	return ctx
 }
 
@@ -144,13 +161,11 @@ func (c *Context) WithValue(key any, value any) {
 func (c *Context) WithContext(ctx context.Context) {
 	// Changing the request context to a new context
 	c.instance.Request = c.instance.Request.WithContext(ctx)
+	c.values.setContext(ctx)
 }
 
 func (c *Context) Context() context.Context {
-	ctx := c.instance.Request.Context()
-	if c.values == nil {
-		return ctx
-	}
+	ctx := c.values.context()
 	for _, entry := range c.values.snapshot() {
 		skip := false
 		for _, internalContextKey := range internalContextKeys {
@@ -168,25 +183,23 @@ func (c *Context) Context() context.Context {
 }
 
 func (c *Context) Deadline() (deadline time.Time, ok bool) {
-	return c.instance.Request.Context().Deadline()
+	return c.values.context().Deadline()
 }
 
 func (c *Context) Done() <-chan struct{} {
-	return c.instance.Request.Context().Done()
+	return c.values.context().Done()
 }
 
 func (c *Context) Err() error {
-	return c.instance.Request.Context().Err()
+	return c.values.context().Err()
 }
 
 func (c *Context) Value(key any) any {
-	if c.values != nil {
-		if value, ok := c.values.load(key); ok {
-			return value
-		}
+	if value, ok := c.values.load(key); ok {
+		return value
 	}
 
-	return c.instance.Request.Context().Value(key)
+	return c.values.context().Value(key)
 }
 
 // requestValueOf reads a request value from the holder shared through c.
