@@ -5,8 +5,8 @@ go 1.26.10
 toolchain go1.27.5
 
 require (
-	github.com/gin-contrib/timeout v1.2.5
-	github.com/gin-gonic/gin v1.12.0
+	github.com/gin-contrib/timeout v1.2.7
+	github.com/gin-gonic/gin v1.13.0
 	github.com/goravel/framework v1.19.0
 	github.com/rs/cors v1.11.1
 	github.com/spf13/cast v1.10.0
